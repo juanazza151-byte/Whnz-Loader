@@ -14,7 +14,7 @@ return {
     ["114326934417838"] = {
         name = "Break And Steal An Egg",
         place = "Break And Steal An Egg",
-        url = "https://raw.githubusercontent.com/juanazza151-byte/Whnz-Loader/main/scripts/break-and-steal-and-egg.lua"
+        url = "https://raw.githubusercontent.com/juanazza151-byte/Whnz-Loader/main/scripts/break-and-steal-an-egg.lua"
     },
     -- JANGAN LUPA KOMA DI ATAS
     ["Default"] = {
