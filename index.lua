@@ -15,4 +15,10 @@ return {
         place = "Universal",
         url = "https://raw.githubusercontent.com/juanazza151-byte/Whnz-Loader/main/scripts/steal-with-spider-arms.lua"
     }
-}
+},
+
+    ["PLACEID_BARU"] = {
+    name = "Break And Steal An Egg",
+    place = "Break And Steal And Egg",
+    url = "https://raw.githubusercontent.com/juanazza151-byte/Whnz-Loader/main/scripts/NAMA_FILE_BARU.lua"
+},
