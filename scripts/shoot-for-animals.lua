@@ -1,90 +1,72 @@
 --[[
     =========================================
          WHANZ HUB | Snipe For Animals
-         Auto Snipe + Auto Trainer (1 file)
-         (Fixed: kamera stabil + anchor badan)
+         Auto Snipe + Auto Trainer + Auto Bounty
+         (FULL FIX)
     =========================================
 ]]
 
--- ==========================================
--- SERVICES
--- ==========================================
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
 local rs = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- Hapus UI lama kalau script di-execute dua kali
 for _, g in ipairs(playerGui:GetChildren()) do
     if g.Name == "WhanzHubUI" then g:Destroy() end
 end
 
+-- FIX: forward declaration supaya fungsi di atas bisa akses toggle
+local snipeToggle, trainToggle, bountyToggle
+local screenGui -- diisi di bawah
+local destroyed = false
+
 -- ==========================================
--- KONFIGURASI
+-- KONFIG
 -- ==========================================
 local CONFIG = {
     URL_LOGO = "https://i.postimg.cc/JnsqdbQb/Logo-W-Putih-dengan-Aksen-Swoosh.png",
     URL_BG   = "https://i.postimg.cc/52j6znNV/1796560196380.jpg",
-
-    FILE_LOGO = "WhanzHub_logo_v2.png",
-    FILE_BG   = "WhanzHub_bg_v2.jpg",
-
+    FILE_LOGO = "WhanzHub_logo_v3.png",
+    FILE_BG   = "WhanzHub_bg_v3.jpg",
     HubName  = "Whanz Hub | ",
     GameName = "Snipe For Animals",
-
     SizeNormal   = UDim2.new(0, 580, 0, 380),
     SizeMinimize = UDim2.new(0, 64, 0, 64),
     StartPosition = UDim2.new(0.5, -290, 0.5, -190),
-
     Accent = Color3.fromRGB(120, 110, 255),
 }
 
 -- ==========================================
--- DOWNLOAD GAMBAR
+-- IMAGE LOADER
 -- ==========================================
 local function checkImage(data)
-    if type(data) ~= "string" or #data < 100 then return false, "kosong / terlalu kecil" end
+    if type(data) ~= "string" or #data < 100 then return false end
     local b1, b2, b3, b4 = data:byte(1, 4)
-    if b1 == 0x89 and b2 == 0x50 and b3 == 0x4E and b4 == 0x47 then return true, "png" end
-    if b1 == 0xFF and b2 == 0xD8 and b3 == 0xFF then return true, "jpg" end
-    if data:sub(1, 4) == "RIFF" and data:sub(9, 12) == "WEBP" then
-        return false, "format WEBP (Roblox tidak support, konversi ke PNG/JPG)"
-    end
-    return false, "bukan gambar valid (kemungkinan halaman HTML, bukan link langsung)"
+    if b1 == 0x89 and b2 == 0x50 and b3 == 0x4E and b4 == 0x47 then return true end
+    if b1 == 0xFF and b2 == 0xD8 and b3 == 0xFF then return true end
+    return false
 end
 
 local function loadImage(url, fileName)
-    if not (writefile and isfile and getcustomasset) then
-        warn("[Whanz Hub] Executor tidak support writefile/getcustomasset, gambar dilewati")
-        return nil
-    end
-
+    if not (writefile and isfile and getcustomasset) then return nil end
     local ok, result = pcall(function()
         if isfile(fileName) then
             local cached = readfile and readfile(fileName)
-            if cached == nil or checkImage(cached) then
-                return getcustomasset(fileName)
-            end
+            if cached == nil or checkImage(cached) then return getcustomasset(fileName) end
             if delfile then delfile(fileName) end
         end
-
         local data = game:HttpGet(url)
-        local valid, info = checkImage(data)
-        if not valid then error(info) end
-
+        if not checkImage(data) then error("bukan gambar") end
         writefile(fileName, data)
         task.wait(0.3)
         return getcustomasset(fileName)
     end)
-
-    if ok and result and result ~= "" then
-        return result
-    end
-    warn("[Whanz Hub] Gagal load gambar (" .. fileName .. "): " .. tostring(result))
+    if ok and result and result ~= "" then return result end
     return nil
 end
 
@@ -92,45 +74,160 @@ local logoAsset = loadImage(CONFIG.URL_LOGO, CONFIG.FILE_LOGO)
 local bgAsset   = loadImage(CONFIG.URL_BG, CONFIG.FILE_BG)
 
 -- ==========================================
--- HELPER UI
+-- CREATURE DATA DARI MODULE
 -- ==========================================
-local function corner(parent, radius)
+local CREATURE_DATA = nil
+do
+    local shared = rs:FindFirstChild("Shared")
+    local creatures = shared and shared:FindFirstChild("Creatures")
+    local dataFolder = creatures and creatures:FindFirstChild("Data")
+    local indexModule = dataFolder and dataFolder:FindFirstChild("Index")
+    if indexModule then
+        local ok, data = pcall(function() return require(indexModule) end)
+        if ok and data then
+            local byName, tiers, stages = {}, {}, {}
+            local allTiers, allStages = {}, {}
+            for _, entry in pairs(data) do
+                if type(entry) == "table" and entry.name then
+                    local name = entry.name
+                    local tier = entry.tier or "Unknown"
+                    local stage = entry.stage or "Unknown"
+                    byName[string.lower(name)] = {name = name, tier = tier, stage = stage}
+                    if not tiers[tier] then tiers[tier] = {}; table.insert(allTiers, tier) end
+                    table.insert(tiers[tier], name)
+                    if not stages[stage] then stages[stage] = {}; table.insert(allStages, stage) end
+                    table.insert(stages[stage], name)
+                end
+            end
+            table.sort(allTiers)
+            table.sort(allStages)
+            CREATURE_DATA = {byName = byName, tiers = tiers, stages = stages, allTiers = allTiers, allStages = allStages}
+            print("[Whanz Hub] Data loaded: " .. #allTiers .. " tiers, " .. #allStages .. " stages")
+        end
+    end
+end
+
+-- FIX: urutan array (bukan pairs) + batas atas eksklusif, supaya Z di perbatasan
+-- nggak acak masuk 2 area
+local STAGE_ORDER = {
+    {name = "Farm",         maxZ = 149},
+    {name = "Forest",       maxZ = 219},
+    {name = "Savanna",      maxZ = 329},
+    {name = "Jungle",       maxZ = 449},
+    {name = "Desert",       maxZ = 549},
+    {name = "Snow",         maxZ = 649},
+    {name = "Swamp",        maxZ = 699},
+    {name = "Ocean",        maxZ = 759},
+    {name = "Deep Sea",     maxZ = 890},
+    {name = "Dino",         maxZ = 995},
+    {name = "Circus",       maxZ = 1080},
+    {name = "Spooky",       maxZ = 1175},
+    {name = "Volcano",      maxZ = 1280},
+    {name = "Sakura",       maxZ = 1400},
+    {name = "Robot City",   maxZ = 1500},
+    {name = "Kingdom",      maxZ = 1600},
+    {name = "Myth",         maxZ = 1800},
+    {name = "Alien Planet", maxZ = math.huge},
+}
+
+local function getAnimalArea(zPos)
+    for _, s in ipairs(STAGE_ORDER) do
+        if zPos < s.maxZ then return s.name end
+    end
+    return "Unknown"
+end
+
+local function getAnimalRarity(animalName)
+    if not CREATURE_DATA then return "Unknown" end
+    local e = CREATURE_DATA.byName[string.lower(animalName)]
+    return e and e.tier or "Unknown"
+end
+
+-- Build AREAS & RARITIES
+local AREAS, RARITIES = {}, {}
+if CREATURE_DATA then
+    local stageSet = {}
+    for _, s in ipairs(CREATURE_DATA.allStages) do stageSet[s] = true end
+    for _, s in ipairs(STAGE_ORDER) do stageSet[s.name] = true end
+    local stageList = {}
+    for s in pairs(stageSet) do table.insert(stageList, s) end
+    table.sort(stageList)
+    for i, s in ipairs(stageList) do AREAS[i] = {name = s} end
+    for i, t in ipairs(CREATURE_DATA.allTiers) do
+        RARITIES[i] = {name = t, animals = CREATURE_DATA.tiers[t]}
+    end
+else
+    for i, s in ipairs(STAGE_ORDER) do AREAS[i] = {name = s.name} end
+    RARITIES = {
+        {name="Common",animals={}},{name="Uncommon",animals={}},
+        {name="Rare",animals={}},{name="Epic",animals={}},
+        {name="Legendary",animals={}},{name="Mythic",animals={}},
+        {name="Secret",animals={}},{name="Ancient",animals={}},
+        {name="Divine",animals={}},{name="Ethereal",animals={}},
+        {name="Cosmic",animals={}},{name="Eternal",animals={}},
+    }
+end
+
+local RARITY_COLORS = {
+    Common = Color3.fromRGB(150, 150, 160),
+    Uncommon = Color3.fromRGB(80, 190, 90),
+    Rare = Color3.fromRGB(60, 130, 255),
+    Epic = Color3.fromRGB(160, 90, 255),
+    Legendary = Color3.fromRGB(255, 165, 40),
+    Mythic = Color3.fromRGB(255, 70, 90),
+    Secret = Color3.fromRGB(255, 100, 200),
+    Ancient = Color3.fromRGB(200, 150, 90),
+    Divine = Color3.fromRGB(255, 220, 100),
+    Ethereal = Color3.fromRGB(130, 215, 255),
+    Cosmic = Color3.fromRGB(110, 90, 255),
+    Eternal = Color3.fromRGB(235, 235, 245),
+    Mystery = Color3.fromRGB(180, 100, 255),
+}
+
+local selectedAreas, selectedRarities = {}, {}
+for _, a in ipairs(AREAS) do selectedAreas[a.name] = true end
+for _, r in ipairs(RARITIES) do selectedRarities[r.name] = true end
+
+-- ==========================================
+-- UI HELPERS
+-- ==========================================
+local function corner(p, r)
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, radius or 8)
-    c.Parent = parent
+    c.CornerRadius = UDim.new(0, r or 8)
+    c.Parent = p
     return c
 end
 
-local function stroke(parent, color, transparency, thickness)
+local function stroke(p, c, t, th)
     local s = Instance.new("UIStroke")
-    s.Color = color or Color3.fromRGB(255, 255, 255)
-    s.Transparency = transparency or 0.85
-    s.Thickness = thickness or 1
+    s.Color = c or Color3.fromRGB(255, 255, 255)
+    s.Transparency = t or 0.85
+    s.Thickness = th or 1
     s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-    s.Parent = parent
+    s.Parent = p
     return s
 end
 
-local function padding(parent, l, t, r, b)
-    local p = Instance.new("UIPadding")
-    p.PaddingLeft = UDim.new(0, l or 0)
-    p.PaddingTop = UDim.new(0, t or 0)
-    p.PaddingRight = UDim.new(0, r or 0)
-    p.PaddingBottom = UDim.new(0, b or 0)
-    p.Parent = parent
-    return p
+local function padding(p, l, t, r, b)
+    local pd = Instance.new("UIPadding")
+    pd.PaddingLeft = UDim.new(0, l or 0)
+    pd.PaddingTop = UDim.new(0, t or 0)
+    pd.PaddingRight = UDim.new(0, r or 0)
+    pd.PaddingBottom = UDim.new(0, b or 0)
+    pd.Parent = p
+    return pd
 end
 
-local function tween(obj, time, props)
-    local t = TweenService:Create(obj, TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
-    t:Play()
-    return t
+local function tween(o, t, props)
+    local tw = TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+    tw:Play()
+    return tw
 end
 
+local dragConns = {}
 local function makeDraggable(handle, target)
     local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
     local moved = false
-
     handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
@@ -142,28 +239,25 @@ local function makeDraggable(handle, target)
             end)
         end
     end)
-
     handle.InputChanged:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
             dragInput = input
         end
     end)
-
-    UserInputService.InputChanged:Connect(function(input)
+    table.insert(dragConns, UserInputService.InputChanged:Connect(function(input)
         if input == dragInput and dragging then
             local delta = input.Position - dragStart
             if delta.Magnitude > 5 then moved = true end
             target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
-    end)
-
+    end))
     return function() return moved end
 end
 
 -- ==========================================
--- SCREEN GUI & MAIN FRAME
+-- MAIN FRAME
 -- ==========================================
-local screenGui = Instance.new("ScreenGui")
+screenGui = Instance.new("ScreenGui")
 screenGui.Name = "WhanzHubUI"
 screenGui.ResetOnSpawn = false
 screenGui.IgnoreGuiInset = true
@@ -188,11 +282,7 @@ body.Size = UDim2.new(1, 0, 1, 0)
 body.BackgroundTransparency = 1
 body.Parent = mainFrame
 
--- ==========================================
--- BACKGROUND & OVERLAY
--- ==========================================
 local bgImage = Instance.new("ImageLabel")
-bgImage.Name = "Background"
 bgImage.Size = UDim2.new(1, 0, 1, 0)
 bgImage.BackgroundTransparency = 1
 bgImage.BorderSizePixel = 0
@@ -200,19 +290,9 @@ bgImage.ScaleType = Enum.ScaleType.Crop
 bgImage.ZIndex = 1
 bgImage.Parent = body
 corner(bgImage, 12)
-
-if bgAsset then
-    bgImage.Image = bgAsset
-else
-    bgImage.Visible = false
-    local grad = Instance.new("UIGradient")
-    grad.Color = ColorSequence.new(Color3.fromRGB(30, 24, 60), Color3.fromRGB(12, 12, 20))
-    grad.Rotation = 45
-    grad.Parent = mainFrame
-end
+if bgAsset then bgImage.Image = bgAsset else bgImage.Visible = false end
 
 local overlay = Instance.new("Frame")
-overlay.Name = "Overlay"
 overlay.Size = UDim2.new(1, 0, 1, 0)
 overlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 overlay.BackgroundTransparency = 0.45
@@ -221,11 +301,8 @@ overlay.ZIndex = 2
 overlay.Parent = body
 corner(overlay, 12)
 
--- ==========================================
--- HEADER
--- ==========================================
+-- Header
 local header = Instance.new("Frame")
-header.Name = "Header"
 header.Size = UDim2.new(1, 0, 0, 46)
 header.BackgroundColor3 = Color3.fromRGB(10, 10, 16)
 header.BackgroundTransparency = 0.25
@@ -251,14 +328,14 @@ lineGrad.Parent = headerLine
 
 local titleOffset = 14
 if logoAsset then
-    local headerLogo = Instance.new("ImageLabel")
-    headerLogo.Size = UDim2.new(0, 30, 0, 30)
-    headerLogo.Position = UDim2.new(0, 12, 0.5, -15)
-    headerLogo.BackgroundTransparency = 1
-    headerLogo.Image = logoAsset
-    headerLogo.ScaleType = Enum.ScaleType.Fit
-    headerLogo.ZIndex = 4
-    headerLogo.Parent = header
+    local hl = Instance.new("ImageLabel")
+    hl.Size = UDim2.new(0, 30, 0, 30)
+    hl.Position = UDim2.new(0, 12, 0.5, -15)
+    hl.BackgroundTransparency = 1
+    hl.Image = logoAsset
+    hl.ScaleType = Enum.ScaleType.Fit
+    hl.ZIndex = 4
+    hl.Parent = header
     titleOffset = 50
 end
 
@@ -267,7 +344,7 @@ titleText.Size = UDim2.new(1, -140, 1, 0)
 titleText.Position = UDim2.new(0, titleOffset, 0, 0)
 titleText.BackgroundTransparency = 1
 titleText.Text = CONFIG.HubName .. CONFIG.GameName
-titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleText.TextColor3 = Color3.new(1, 1, 1)
 titleText.Font = Enum.Font.GothamBold
 titleText.TextSize = 16
 titleText.TextXAlignment = Enum.TextXAlignment.Left
@@ -294,14 +371,10 @@ end
 
 local btnClose = createHeaderButton("X", Color3.fromRGB(230, 70, 80), -36)
 local btnMin = createHeaderButton("-", Color3.fromRGB(240, 180, 60), -68)
-
 makeDraggable(header, mainFrame)
 
--- ==========================================
--- SIDEBAR & CONTENT
--- ==========================================
+-- Sidebar
 local sidebar = Instance.new("Frame")
-sidebar.Name = "Sidebar"
 sidebar.Size = UDim2.new(0, 124, 1, -64)
 sidebar.Position = UDim2.new(0, 10, 0, 54)
 sidebar.BackgroundColor3 = Color3.fromRGB(10, 10, 16)
@@ -319,7 +392,6 @@ sidebarLayout.Padding = UDim.new(0, 5)
 sidebarLayout.Parent = sidebar
 
 local contentHolder = Instance.new("Frame")
-contentHolder.Name = "Content"
 contentHolder.Size = UDim2.new(1, -150, 1, -64)
 contentHolder.Position = UDim2.new(0, 142, 0, 54)
 contentHolder.BackgroundColor3 = Color3.fromRGB(10, 10, 16)
@@ -330,10 +402,10 @@ contentHolder.Parent = body
 corner(contentHolder, 8)
 stroke(contentHolder, Color3.new(1, 1, 1), 0.9)
 
--- Toast notifikasi
+-- Toast
 local toast = Instance.new("TextLabel")
-toast.Size = UDim2.new(0, 240, 0, 28)
-toast.Position = UDim2.new(0.5, -120, 1, -42)
+toast.Size = UDim2.new(0, 260, 0, 28)
+toast.Position = UDim2.new(0.5, -130, 1, -42)
 toast.BackgroundColor3 = Color3.fromRGB(15, 15, 22)
 toast.BackgroundTransparency = 1
 toast.TextTransparency = 1
@@ -348,12 +420,14 @@ local toastStroke = stroke(toast, CONFIG.Accent, 1, 1)
 
 local toastToken = 0
 local function notify(msg)
+    if destroyed then return end
     toastToken = toastToken + 1
     local my = toastToken
     toast.Text = msg
     tween(toast, 0.2, {BackgroundTransparency = 0.1, TextTransparency = 0})
     tween(toastStroke, 0.2, {Transparency = 0.4})
     task.delay(2.2, function()
+        if destroyed then return end
         if my == toastToken then
             tween(toast, 0.3, {BackgroundTransparency = 1, TextTransparency = 1})
             tween(toastStroke, 0.3, {Transparency = 1})
@@ -361,11 +435,8 @@ local function notify(msg)
     end)
 end
 
--- ==========================================
--- SISTEM TAB
--- ==========================================
+-- Tab system
 local tabs = {}
-
 local function selectTab(selected)
     for _, t in ipairs(tabs) do
         local active = (t == selected)
@@ -395,18 +466,17 @@ local function AddTab(tabName)
     corner(btn, 6)
     padding(btn, 14, 0, 0, 0)
 
-    local indicator = Instance.new("Frame")
-    indicator.Size = UDim2.new(0, 3, 0, 18)
-    indicator.Position = UDim2.new(0, -9, 0.5, -9)
-    indicator.BackgroundColor3 = CONFIG.Accent
-    indicator.BorderSizePixel = 0
-    indicator.Visible = false
-    indicator.ZIndex = 5
-    indicator.Parent = btn
-    corner(indicator, 2)
+    local ind = Instance.new("Frame")
+    ind.Size = UDim2.new(0, 3, 0, 18)
+    ind.Position = UDim2.new(0, -9, 0.5, -9)
+    ind.BackgroundColor3 = CONFIG.Accent
+    ind.BorderSizePixel = 0
+    ind.Visible = false
+    ind.ZIndex = 5
+    ind.Parent = btn
+    corner(ind, 2)
 
     local page = Instance.new("ScrollingFrame")
-    page.Name = tabName .. "Page"
     page.Size = UDim2.new(1, 0, 1, 0)
     page.BackgroundTransparency = 1
     page.BorderSizePixel = 0
@@ -425,15 +495,13 @@ local function AddTab(tabName)
     layout.Padding = UDim.new(0, 8)
     layout.Parent = page
 
-    local tab = {button = btn, page = page, indicator = indicator}
+    local tab = {button = btn, page = page, indicator = ind}
     table.insert(tabs, tab)
     btn.MouseButton1Click:Connect(function() selectTab(tab) end)
     return page
 end
 
--- ==========================================
--- KOMPONEN: TOGGLE
--- ==========================================
+-- Toggle
 local function AddToggle(parent, text, order, callback)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 44)
@@ -455,6 +523,7 @@ local function AddToggle(parent, text, order, callback)
     label.Font = Enum.Font.GothamBold
     label.TextSize = 14
     label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextTruncate = Enum.TextTruncate.AtEnd
     label.ZIndex = 6
     label.Parent = row
 
@@ -485,23 +554,19 @@ local function AddToggle(parent, text, order, callback)
 
     local state = false
     local obj = {}
-
     function obj.Get() return state end
-    function obj.Set(newState, silent)
-        if newState == state then return end
-        state = newState
+    function obj.Set(ns, silent)
+        if ns == state then return end
+        state = ns
         tween(switch, 0.2, {BackgroundColor3 = state and CONFIG.Accent or Color3.fromRGB(60, 60, 75)})
         tween(knob, 0.2, {Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)})
         if not silent then task.spawn(callback, state) end
     end
-
     click.MouseButton1Click:Connect(function() obj.Set(not state) end)
     return obj
 end
 
--- ==========================================
--- KOMPONEN: FILTER SECTION
--- ==========================================
+-- Filter Section
 local function AddFilterSection(parent, title, order, entries, selected)
     local section = Instance.new("Frame")
     section.Size = UDim2.new(1, 0, 0, 0)
@@ -584,10 +649,10 @@ local function AddFilterSection(parent, title, order, entries, selected)
     actions.ZIndex = 6
     actions.Parent = content
 
-    local function makeAction(text, xScale, xOffset)
+    local function makeAction(text, xS, xO)
         local b = Instance.new("TextButton")
         b.Size = UDim2.new(0.5, -3, 1, 0)
-        b.Position = UDim2.new(xScale, xOffset, 0, 0)
+        b.Position = UDim2.new(xS, xO, 0, 0)
         b.BackgroundColor3 = Color3.fromRGB(45, 45, 62)
         b.BackgroundTransparency = 0.2
         b.Text = text
@@ -618,7 +683,6 @@ local function AddFilterSection(parent, title, order, entries, selected)
     gridLayout.Parent = grid
 
     local chips = {}
-
     local function refresh()
         local on = 0
         for _, e in ipairs(entries) do
@@ -626,7 +690,7 @@ local function AddFilterSection(parent, title, order, entries, selected)
             local active = selected[e.name] == true
             if active then on = on + 1 end
             tween(chip, 0.15, {
-                BackgroundColor3 = active and e.color or Color3.fromRGB(45, 45, 58),
+                BackgroundColor3 = active and (e.color or CONFIG.Accent) or Color3.fromRGB(45, 45, 58),
                 BackgroundTransparency = active and 0.35 or 0.3,
                 TextColor3 = active and Color3.new(1, 1, 1) or Color3.fromRGB(140, 140, 155),
             })
@@ -645,7 +709,7 @@ local function AddFilterSection(parent, title, order, entries, selected)
         chip.ZIndex = 7
         chip.Parent = grid
         corner(chip, 6)
-        stroke(chip, e.color, 0.5, 1)
+        stroke(chip, e.color or CONFIG.Accent, 0.5, 1)
         chips[e.name] = chip
         chip.MouseButton1Click:Connect(function()
             selected[e.name] = not selected[e.name]
@@ -668,83 +732,18 @@ local function AddFilterSection(parent, title, order, entries, selected)
         content.Visible = open
         arrow.Text = open and "-" or "+"
     end)
-
     refresh()
 end
 
 -- ==========================================
--- DATA: ZONA & RARITY
--- ==========================================
-local AREAS = {
-    {name = "Farm", minZ = 0, maxZ = 149}, {name = "Forest", minZ = 150, maxZ = 219},
-    {name = "Savanna", minZ = 220, maxZ = 329}, {name = "Jungle", minZ = 330, maxZ = 449},
-    {name = "Desert", minZ = 450, maxZ = 549}, {name = "Snow", minZ = 550, maxZ = 649},
-    {name = "Swamp", minZ = 650, maxZ = 699}, {name = "Ocean", minZ = 700, maxZ = 759},
-    {name = "Deep Sea", minZ = 760, maxZ = 890}, {name = "Dino", minZ = 900, maxZ = 995},
-    {name = "Circus", minZ = 1000, maxZ = 1080}, {name = "Spooky", minZ = 1081, maxZ = 1175},
-    {name = "Volcano", minZ = 1180, maxZ = 1280}, {name = "Sakura", minZ = 1300, maxZ = 1400},
-    {name = "Robot City", minZ = 1400, maxZ = 1500}, {name = "Kingdom", minZ = 1500, maxZ = 1600},
-    {name = "Myth", minZ = 1600, maxZ = 1800}, {name = "Alien Planet", minZ = 1800, maxZ = 9999},
-}
-
-local RARITIES = {
-    {name = "Common", animals = {"Chick", "Pig", "Bunny", "Cow", "Sheep", "MushroomMan", "Meerkat", "Monkey", "Owl"}},
-    {name = "Uncommon", animals = {"Fox", "Zebra", "Hyena", "Sloth", "Tapir", "TikiMan", "OstrichRider", "Walrus", "Dolphin", "GhostPirate"}},
-    {name = "Rare", animals = {"Moose", "RhinoGuard", "Mummy", "Cobra", "Snowman", "PolarBear", "MummyCroc", "Jaguar", "Shark", "Narwhal"}},
-    {name = "Epic", animals = {"PeacockEmperor", "Gorilla", "Triceratops", "Mammoth", "Sandworm", "SkeletonHorse", "Pufferfish", "Anglerfish", "Raptor"}},
-    {name = "Legendary", animals = {"Lion", "Rhino", "Stegosaurus", "Wendigo", "GlacierBear", "Anubis", "ScorpionKing", "SeaSerpent", "CoralWhale", "Whale"}},
-    {name = "Mythic", animals = {"StegoFortress", "BoneChief", "SeaKing", "Kraken", "Vampire", "Nightmare", "LavaBull", "VolcanoTurtle", "CircusSeal", "JackInTheBox", "StrongmanGorilla"}},
-    {name = "Secret", animals = {"TRex", "Pterodactyl", "Leviathan", "WorldSerpent", "HeadlessHorseman", "SpiderQueen", "LavaTitan", "FireDemon", "SkeletonKing", "Werewolf"}},
-    {name = "Ancient", animals = {"BalloonHydra", "PuppetMaster", "BoneDragon", "DemonBull", "Hellhound", "LuckyCat", "HoardDragon", "SawMantis", "RocketRhino"}},
-    {name = "Divine", animals = {"MagmaDragon", "DemonKing", "Kirin", "Kitsune", "MechaGorilla", "MechaRex"}},
-    {name = "Ethereal", animals = {"CloudDragon", "ClockworkOwl"}},
-    {name = "Cosmic", animals = {"Abductor", "CelestialEclipse"}},
-    {name = "Eternal", animals = {}},
-}
-
-local RARITY_COLORS = {
-    Common = Color3.fromRGB(150, 150, 160),
-    Uncommon = Color3.fromRGB(80, 190, 90),
-    Rare = Color3.fromRGB(60, 130, 255),
-    Epic = Color3.fromRGB(160, 90, 255),
-    Legendary = Color3.fromRGB(255, 165, 40),
-    Mythic = Color3.fromRGB(255, 70, 90),
-    Secret = Color3.fromRGB(255, 100, 200),
-    Ancient = Color3.fromRGB(200, 150, 90),
-    Divine = Color3.fromRGB(255, 220, 100),
-    Ethereal = Color3.fromRGB(130, 215, 255),
-    Cosmic = Color3.fromRGB(110, 90, 255),
-    Eternal = Color3.fromRGB(235, 235, 245),
-}
-
-local selectedAreas = {}
-local selectedRarities = {}
-for _, a in ipairs(AREAS) do selectedAreas[a.name] = true end
-for _, r in ipairs(RARITIES) do selectedRarities[r.name] = true end
-
-local function getAnimalArea(zPos)
-    for _, a in ipairs(AREAS) do
-        if zPos >= a.minZ and zPos <= a.maxZ then return a.name end
-    end
-    return "Unknown"
-end
-
-local function getAnimalRarity(animalName)
-    for _, r in ipairs(RARITIES) do
-        for _, name in ipairs(r.animals) do
-            if name == animalName then return r.name end
-        end
-    end
-    return "Unknown"
-end
-
--- ==========================================
--- LOGIKA AUTO SNIPE (FIXED)
+-- KAMERA & SNIPE LOGIC
 -- ==========================================
 local TP_POS = Vector3.new(-0.08, 4.85, 12.70)
 local CAM_POS = Vector3.new(-0.70, 15.97, -11.96)
 local CAM_LOOK = Vector3.new(0.023, -0.364, 0.931)
 local TWEEN_SPEED = 100
+
+local LOCKED_CAM_CFRAME = CFrame.new(CAM_POS, CAM_POS + CAM_LOOK)
 
 local snipeRunning = false
 local snipeSession = 0
@@ -752,10 +751,7 @@ local camLocked = false
 local camConn = nil
 local activeTween = nil
 local hiddenGuis = {}
-local targetCamPos = CAM_POS
-local targetCamLook = CAM_POS + CAM_LOOK
 
--- Anchor state
 local anchoredHRP = nil
 local savedAnchored = nil
 
@@ -769,7 +765,7 @@ local function hideGameGuis()
     local toHide = {"ScopeGui", "ShotCutscene", "Hunt", "Hotbar", "ScopePower", "EventBoost", "Stats"}
     for _, gui in ipairs(playerGui:GetChildren()) do
         for _, name in ipairs(toHide) do
-            if gui.Name == name and gui.Enabled then
+            if gui.Name == name and gui:IsA("ScreenGui") and gui.Enabled then
                 gui.Enabled = false
                 table.insert(hiddenGuis, gui)
                 break
@@ -783,7 +779,6 @@ local function restoreGameGuis()
     hiddenGuis = {}
 end
 
--- ===== ANCHOR =====
 local function anchorCharacter()
     local char = player.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -827,6 +822,7 @@ local function tweenTo(pos)
     activeTween = TweenService:Create(hrp, info, {CFrame = CFrame.new(pos)})
     activeTween:Play()
     activeTween.Completed:Wait()
+    activeTween = nil
     return true
 end
 
@@ -835,11 +831,16 @@ local function startCameraLoop()
     camLocked = true
     local cam = workspace.CurrentCamera
     cam.CameraType = Enum.CameraType.Scriptable
-    cam.CFrame = CFrame.new(targetCamPos, targetCamLook)
+    cam.CFrame = LOCKED_CAM_CFRAME
     camConn = RunService.RenderStepped:Connect(function()
         if not camLocked then return end
-        local goal = CFrame.new(targetCamPos, targetCamLook)
-        cam.CFrame = cam.CFrame:Lerp(goal, 0.25)
+        local c = workspace.CurrentCamera
+        if c.CameraType ~= Enum.CameraType.Scriptable then
+            c.CameraType = Enum.CameraType.Scriptable
+        end
+        if c.CFrame ~= LOCKED_CAM_CFRAME then
+            c.CFrame = LOCKED_CAM_CFRAME
+        end
     end)
 end
 
@@ -862,11 +863,45 @@ local function autoEquip()
     task.wait(1)
 end
 
+-- FIX: kalau karakter mati/respawn, balik ke posisi snipe, anchor ulang, equip ulang
+local function ensureAtSnipePos()
+    local char = player.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    if hrp ~= anchoredHRP then
+        unanchorCharacter()
+        hrp.CFrame = CFrame.new(TP_POS)
+        task.wait(0.2)
+        anchorCharacter()
+        autoEquip()
+        hideGameGuis()
+    end
+    return true
+end
+
+local function waitCutscene(isActive)
+    local waited = 0
+    while isCutsceneActive() and isActive() and waited < 10 do
+        task.wait(0.2)
+        waited = waited + 0.2
+    end
+end
+
+local function sortByCam(list)
+    table.sort(list, function(a, b)
+        return (a.pos - CAM_POS).Magnitude < (b.pos - CAM_POS).Magnitude
+    end)
+end
+
+-- ==========================================
+-- AUTO SNIPE
+-- ==========================================
 local function startSnipe(onFail)
     if snipeRunning then return end
     snipeRunning = true
     snipeSession = snipeSession + 1
     local mySession = snipeSession
+    local function active() return snipeRunning and snipeSession == mySession end
 
     task.spawn(function()
         local herdShoot = getRemote("HerdShoot")
@@ -876,7 +911,6 @@ local function startSnipe(onFail)
             onFail()
             return
         end
-
         if not tweenTo(TP_POS) then
             snipeRunning = false
             notify("Karakter tidak ditemukan")
@@ -884,52 +918,39 @@ local function startSnipe(onFail)
             return
         end
         task.wait(0.2)
-        if not (snipeRunning and snipeSession == mySession) then return end
+        if not active() then return end
 
-        -- Anchor badan setelah sampai posisi TP
         anchorCharacter()
-
         autoEquip()
-        -- Reset kamera ke posisi diam sebelum mulai loop
-        targetCamPos = CAM_POS
-        targetCamLook = CAM_POS + CAM_LOOK
+        if not active() then unanchorCharacter() return end
         startCameraLoop()
         hideGameGuis()
 
-        while snipeRunning and snipeSession == mySession do
-            local waitTime = 0
-            while isCutsceneActive() and snipeRunning and snipeSession == mySession and waitTime < 10 do
-                task.wait(0.2)
-                waitTime = waitTime + 0.2
+        while active() do
+            if not ensureAtSnipePos() then
+                task.wait(1)
+                continue
             end
-            if not (snipeRunning and snipeSession == mySession) then break end
+            waitCutscene(active)
+            if not active() then break end
 
             local validTargets = {}
             for _, animal in ipairs(findAnimals()) do
                 local area = getAnimalArea(animal.pos.Z)
                 local rarity = getAnimalRarity(animal.name)
-                local areaOk = (area == "Unknown") or selectedAreas[area] == true
-                local rarityOk = (rarity == "Unknown") or selectedRarities[rarity] == true
+                local areaOk = (area ~= "Unknown") and selectedAreas[area] == true
+                local rarityOk = (rarity ~= "Unknown") and selectedRarities[rarity] == true
                 if areaOk and rarityOk then
                     table.insert(validTargets, animal)
                 end
             end
-
-            table.sort(validTargets, function(a, b)
-                return (a.pos - CAM_POS).Magnitude < (b.pos - CAM_POS).Magnitude
-            end)
+            sortByCam(validTargets)
 
             if #validTargets > 0 then
                 local target = validTargets[1]
-                targetCamPos = CAM_POS
-                targetCamLook = target.pos
-                task.wait(0.18)
                 pcall(function() herdShoot:FireServer(target.herdId, true) end)
-                targetCamPos = CAM_POS
-                targetCamLook = CAM_POS + CAM_LOOK
-                task.wait(0.15)
+                task.wait(0.3)
             end
-
             task.wait(1)
         end
     end)
@@ -940,27 +961,321 @@ local function stopSnipe()
     snipeRunning = false
     snipeSession = snipeSession + 1
     if activeTween then activeTween:Cancel(); activeTween = nil end
-    targetCamPos = CAM_POS
-    targetCamLook = CAM_POS + CAM_LOOK
     unlockCamera()
     restoreGameGuis()
     unanchorCharacter()
 end
 
 -- ==========================================
--- LOGIKA AUTO TRAINER
+-- BOUNTY LOGIC
+-- ==========================================
+local bountyState = {
+    running = false,
+    session = 0,
+    lastDay = nil,
+    trackedClaimed = {},
+    claimTries = {},
+    allowFallback = false,
+    status = "",
+}
+
+local function parseDailyQuests()
+    local raw = player:GetAttribute("DailyQuests")
+    if not raw then return nil end
+    local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not ok or type(decoded) ~= "table" then return nil end
+    return decoded
+end
+
+-- Claimed bisa angka atau tabel; handle dua-duanya
+local function getClaimedCount(dq)
+    local c = dq and dq.Claimed
+    if type(c) == "number" then return c end
+    if type(c) == "table" then
+        local n = 0
+        for _, v in pairs(c) do if v then n = n + 1 end end
+        return n
+    end
+    return 0
+end
+
+local function slotProgressText(slot)
+    local got = slot.Got or 0
+    local goal = slot.Goal or 0
+    local id = slot.Id or "?"
+    if id == "Snipe" then return "Snipe " .. got .. "/" .. goal
+    elseif id == "Target" then return "Target " .. (slot.Animal or "?") .. " @ " .. (slot.Stage or "?") .. " " .. got .. "/" .. goal
+    elseif id == "Kinds" then return "Kinds @ " .. (slot.Stage or "?") .. " " .. got .. "/" .. goal
+    elseif id == "Tier" then return "Tier " .. (slot.Tier or "?") .. " " .. got .. "/" .. goal
+    elseif id == "Large" then return "Large (size " .. (slot.Size or "?") .. ") " .. got .. "/" .. goal
+    elseif id == "Huge" then return "Huge (size " .. (slot.Size or "?") .. ") " .. got .. "/" .. goal
+    end
+    return id .. " " .. got .. "/" .. goal
+end
+
+-- Normalisasi nama supaya "Golden Cow" == "goldencow" == "Golden_Cow1"
+local function normName(s)
+    local r = string.lower(tostring(s or ""))
+    r = r:gsub("[%s_%-%.']", "")
+    r = r:gsub("%d+$", "")
+    return r
+end
+
+local function sameName(a, b)
+    local x, y = normName(a), normName(b)
+    return x ~= "" and x == y
+end
+
+-- Misi generik = hewan apa saja boleh. Misi spesifik = harus hewan tertentu.
+local GENERIC_SLOT = {Snipe = true, Large = true, Huge = true}
+
+local function filterAnimalsForSlot(slot, animals)
+    local id = slot.Id
+    if GENERIC_SLOT[id] then return animals end
+
+    local result = {}
+    if id == "Target" then
+        for _, a in ipairs(animals) do
+            local area = getAnimalArea(a.pos.Z)
+            if sameName(a.name, slot.Animal) and (not slot.Stage or sameName(area, slot.Stage)) then
+                table.insert(result, a)
+            end
+        end
+    elseif id == "Kinds" then
+        local seen = {}
+        if type(slot.Seen) == "table" then
+            for k, v in pairs(slot.Seen) do
+                if type(v) == "string" then seen[normName(v)] = true end
+                if type(k) == "string" then seen[normName(k)] = true end
+            end
+        end
+        for _, a in ipairs(animals) do
+            local area = getAnimalArea(a.pos.Z)
+            if (not slot.Stage or sameName(area, slot.Stage)) and not seen[normName(a.name)] then
+                table.insert(result, a)
+            end
+        end
+    elseif id == "Tier" then
+        for _, a in ipairs(animals) do
+            if sameName(getAnimalRarity(a.name), slot.Tier) then
+                table.insert(result, a)
+            end
+        end
+    else
+        return animals
+    end
+    return result
+end
+
+-- Prioritas: misi SPESIFIK (Target/Kinds/Tier) dulu, hanya tembak hewan yang cocok.
+-- Kalau hewan misi spesifik belum ada -> TUNGGU (filtered = nil), jangan tembak random.
+-- Misi generik (Snipe/Large/Huge) cuma dikerjakan kalau tidak ada misi spesifik tersisa
+-- (atau fallback diaktifkan).
+local function choosePriorityTarget(dq, animals, allowFallback)
+    if not dq or not dq.Slots then return nil, nil end
+    local specific, generic = {}, {}
+    for i, slot in ipairs(dq.Slots) do
+        local got = slot.Got or 0
+        local goal = slot.Goal or 1
+        if got < goal then
+            local entry = {idx = i, slot = slot, ratio = got / math.max(goal, 1)}
+            if GENERIC_SLOT[slot.Id] then
+                table.insert(generic, entry)
+            else
+                table.insert(specific, entry)
+            end
+        end
+    end
+    local function byRatio(a, b) return a.ratio > b.ratio end
+    table.sort(specific, byRatio)
+    table.sort(generic, byRatio)
+
+    -- 1. misi spesifik yang hewannya tersedia
+    for _, c in ipairs(specific) do
+        local filtered = filterAnimalsForSlot(c.slot, animals)
+        if #filtered > 0 then return c.slot, filtered end
+    end
+
+    -- 2. masih ada misi spesifik tapi hewannya belum muncul
+    if #specific > 0 then
+        if allowFallback then
+            for _, c in ipairs(generic) do
+                local filtered = filterAnimalsForSlot(c.slot, animals)
+                if #filtered > 0 then return c.slot, filtered end
+            end
+        end
+        return specific[1].slot, nil -- menunggu
+    end
+
+    -- 3. tinggal misi generik
+    for _, c in ipairs(generic) do
+        local filtered = filterAnimalsForSlot(c.slot, animals)
+        if #filtered > 0 then return c.slot, filtered end
+    end
+    return (#generic > 0) and generic[1].slot or nil, nil
+end
+
+local function tryClaimRewards()
+    local dq = parseDailyQuests()
+    if not dq then return end
+    local claimed = getClaimedCount(dq)
+    if claimed >= 3 then return end
+    local bountyRemote = getRemote("Bounty")
+    if not bountyRemote then return end
+
+    for i, slot in ipairs(dq.Slots or {}) do
+        local got = slot.Got or 0
+        local goal = slot.Goal or 1
+        if got >= goal and not bountyState.trackedClaimed[i] and slot.Claimed ~= true then
+            pcall(function() bountyRemote:FireServer("Reward", i) end)
+            notify("Claim reward slot " .. i)
+
+            -- tunggu DailyQuests update (max 2.5 detik)
+            local startTime = os.clock()
+            local success = false
+            while os.clock() - startTime < 2.5 do
+                task.wait(0.15)
+                local newDq = parseDailyQuests()
+                if newDq and getClaimedCount(newDq) > claimed then
+                    success = true
+                    break
+                end
+            end
+
+            if success then
+                bountyState.trackedClaimed[i] = true
+                notify("Slot " .. i .. " claimed OK")
+            else
+                -- coba 2x dulu sebelum dianggap sudah pernah di-claim
+                bountyState.claimTries[i] = (bountyState.claimTries[i] or 0) + 1
+                if bountyState.claimTries[i] >= 2 then
+                    bountyState.trackedClaimed[i] = true
+                    notify("Slot " .. i .. " sudah pernah di-claim")
+                end
+            end
+            return -- satu per satu per loop
+        end
+    end
+end
+
+local function stopBounty()
+    bountyState.running = false
+    bountyState.session = bountyState.session + 1
+    if activeTween then activeTween:Cancel(); activeTween = nil end
+    unlockCamera()
+    restoreGameGuis()
+    unanchorCharacter()
+end
+
+local function startBounty(onFail)
+    if bountyState.running then return end
+    bountyState.running = true
+    bountyState.session = bountyState.session + 1
+    local mySession = bountyState.session
+    bountyState.trackedClaimed = {}
+    bountyState.claimTries = {}
+    local function active() return bountyState.running and bountyState.session == mySession end
+
+    task.spawn(function()
+        if not tweenTo(TP_POS) then
+            bountyState.running = false
+            notify("Karakter tidak ditemukan")
+            onFail()
+            return
+        end
+        task.wait(0.2)
+        if not active() then return end
+
+        anchorCharacter()
+        autoEquip()
+        if not active() then unanchorCharacter() return end
+        startCameraLoop()
+        hideGameGuis()
+        notify("Auto Bounty: ON")
+
+        while active() do
+            if not ensureAtSnipePos() then
+                task.wait(1)
+                continue
+            end
+            waitCutscene(active)
+            if not active() then break end
+
+            local dq = parseDailyQuests()
+            if not dq then
+                task.wait(2)
+                continue
+            end
+
+            -- Reset harian
+            if dq.Day and dq.Day ~= bountyState.lastDay then
+                bountyState.lastDay = dq.Day
+                bountyState.trackedClaimed = {}
+                bountyState.claimTries = {}
+                notify("Hari baru: " .. tostring(dq.Day))
+            end
+
+            -- Cek semua misi selesai
+            local slots = dq.Slots or {}
+            local claimed = getClaimedCount(dq)
+            local allGoalsMet, allHandled = true, true
+            for i, slot in ipairs(slots) do
+                if (slot.Got or 0) < (slot.Goal or 1) then
+                    allGoalsMet = false
+                    allHandled = false
+                    break
+                end
+                if not (bountyState.trackedClaimed[i] or slot.Claimed == true) then
+                    allHandled = false
+                end
+            end
+            local total = (#slots > 0) and math.min(#slots, 3) or 3
+            local allDone = claimed >= total or (allGoalsMet and allHandled)
+
+            if allDone then
+                notify("Semua misi selesai! Auto Bounty OFF")
+                stopBounty()
+                if bountyToggle then bountyToggle.Set(false, true) end
+                break
+            end
+
+            tryClaimRewards()
+            if not active() then break end
+
+            local slot, filtered = choosePriorityTarget(dq, findAnimals(), bountyState.allowFallback)
+            if not slot then
+                bountyState.status = "Tidak ada misi aktif"
+                task.wait(2)
+            elseif not filtered or #filtered == 0 then
+                bountyState.status = "Menunggu hewan: " .. slotProgressText(slot)
+                task.wait(1)
+            else
+                sortByCam(filtered)
+                local target = filtered[1]
+                bountyState.status = "Menembak " .. target.name .. " (" .. getAnimalArea(target.pos.Z) .. ") untuk " .. slotProgressText(slot)
+                local herdShoot = getRemote("HerdShoot")
+                if herdShoot then
+                    pcall(function() herdShoot:FireServer(target.herdId, true) end)
+                end
+                task.wait(1.5)
+            end
+            task.wait(0.5)
+        end
+    end)
+end
+
+-- ==========================================
+-- AUTO TRAINER
 -- ==========================================
 local trainRunning = false
 local trainSession = 0
 
 local function findMyPlot()
-    local afkStations = workspace:FindFirstChild("AfkStations")
-    if not afkStations then return nil end
-    for _, plot in ipairs(afkStations:GetChildren()) do
+    local afk = workspace:FindFirstChild("AfkStations")
+    if not afk then return nil end
+    for _, plot in ipairs(afk:GetChildren()) do
         local owner = plot:GetAttribute("Owner")
-        if owner and tostring(owner) == tostring(player.UserId) then
-            return plot
-        end
+        if owner and tostring(owner) == tostring(player.UserId) then return plot end
     end
     return nil
 end
@@ -968,46 +1283,35 @@ end
 local function teleportToMyPlot()
     local plot = findMyPlot()
     if not plot then return false, "Plot tidak ditemukan" end
-
     local zone = plot:FindFirstChild("Zone")
     local targetPos = nil
-
     if zone then
-        local zonePart = zone:FindFirstChildWhichIsA("BasePart")
-        if zonePart then
-            targetPos = zonePart.Position
-        elseif zone.PrimaryPart then
-            targetPos = zone.PrimaryPart.Position
-        end
+        local zp = zone:IsA("BasePart") and zone or zone:FindFirstChildWhichIsA("BasePart")
+        if zp then targetPos = zp.Position
+        elseif zone:IsA("Model") and zone.PrimaryPart then targetPos = zone.PrimaryPart.Position end
     end
-
     if not targetPos then
-        local mannequin = plot:FindFirstChild("Mannequin")
-        local dummy = mannequin and mannequin:FindFirstChild("Dummy")
-        local p = dummy and dummy:FindFirstChildWhichIsA("BasePart")
+        local m = plot:FindFirstChild("Mannequin")
+        local d = m and m:FindFirstChild("Dummy")
+        local p = d and d:FindFirstChildWhichIsA("BasePart")
         if p then targetPos = p.Position end
     end
-
     if not targetPos then
         local origin = plot:GetAttribute("Origin")
         if origin and typeof(origin) == "CFrame" then targetPos = origin.Position end
     end
-
     if not targetPos then return false, "Posisi plot tidak valid" end
-
     local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
     if not hrp then return false, "Karakter tidak ditemukan" end
-
     hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 3, 0))
-    return true, "TP ke plot " .. tostring(plot:GetAttribute("DisplayName") or plot.Name)
+    return true, "TP ke plot"
 end
 
-local function tryTriggerBoost(afkBoost)
-    local afk = playerGui:FindFirstChild("AfkStation")
-    local tap = afk and afk:FindFirstChild("Tap")
-    if tap and tap.Visible then
-        pcall(function() afkBoost:FireServer() end)
-    end
+local trainConns = {}
+
+local function disconnectTrain()
+    for _, c in ipairs(trainConns) do pcall(function() c:Disconnect() end) end
+    trainConns = {}
 end
 
 local function startTrain(onFail)
@@ -1015,46 +1319,79 @@ local function startTrain(onFail)
     trainRunning = true
     trainSession = trainSession + 1
     local mySession = trainSession
+    local function active() return trainRunning and trainSession == mySession end
 
     task.spawn(function()
         local afkBoost = getRemote("AfkBoost")
         if not afkBoost then
-            trainRunning = false
-            notify("Remote AfkBoost tidak ditemukan")
-            onFail()
-            return
+            trainRunning = false; notify("AfkBoost tidak ditemukan"); onFail(); return
         end
-
         local ok, msg = teleportToMyPlot()
-        if not ok then
-            trainRunning = false
-            notify(msg)
-            onFail()
-            return
-        end
+        if not ok then trainRunning = false; notify(msg); onFail(); return end
         notify(msg)
+        if not active() then return end
 
-        while trainRunning and trainSession == mySession do
-            pcall(tryTriggerBoost, afkBoost)
-            task.wait(0.3)
+        disconnectTrain()
+
+        local lastFire = 0
+        local function fire()
+            lastFire = os.clock()
+            afkBoost:FireServer()
         end
+
+        local function getTap()
+            local afk = playerGui:FindFirstChild("AfkStation")
+            return afk and afk:FindFirstChild("Tap")
+        end
+
+        -- 1) EVENT: begitu Tap.Visible jadi true -> langsung fire (tanpa nunggu polling)
+        local watchedTap, watchConn = nil, nil
+        local function watch(tap)
+            if tap == watchedTap then return end
+            if watchConn then watchConn:Disconnect(); watchConn = nil end
+            watchedTap = tap
+            watchConn = tap:GetPropertyChangedSignal("Visible"):Connect(function()
+                if active() and tap.Visible then pcall(fire) end
+            end)
+            table.insert(trainConns, watchConn)
+            if tap.Visible then pcall(fire) end
+        end
+
+        -- 2) Kalau AfkStation / Tap dibuat ulang oleh game, pasang watcher lagi
+        table.insert(trainConns, playerGui.DescendantAdded:Connect(function(d)
+            if active() and d.Name == "Tap" then
+                local afk = playerGui:FindFirstChild("AfkStation")
+                if afk and d:IsDescendantOf(afk) then watch(d) end
+            end
+        end))
+
+        -- 3) Heartbeat tiap frame sebagai cadangan (tanpa task.wait), re-fire tiap 0.12 dtk selama Tap masih tampil
+        table.insert(trainConns, RunService.Heartbeat:Connect(function()
+            if not active() then return end
+            local tap = getTap()
+            if not tap then return end
+            watch(tap)
+            if tap.Visible and os.clock() - lastFire >= 0.12 then
+                pcall(fire)
+            end
+        end))
     end)
 end
 
 local function stopTrain()
     trainRunning = false
     trainSession = trainSession + 1
+    disconnectTrain()
 end
 
 -- ==========================================
--- BANGUN TAB & ISI
+-- BUILD TABS
 -- ==========================================
 local pageSnipe = AddTab("Auto Snipe")
 local pageTrain = AddTab("Auto Trainer")
+local pageEvents = AddTab("Events")
 
-local snipeToggle, trainToggle
-
--- ---- TAB: AUTO SNIPE ----
+-- SNIPE TAB
 do
     local rarityEntries = {}
     for _, r in ipairs(RARITIES) do
@@ -1064,13 +1401,13 @@ do
     for _, a in ipairs(AREAS) do
         table.insert(zoneEntries, {name = a.name, color = CONFIG.Accent})
     end
-
     AddFilterSection(pageSnipe, "Filter by Rarity", 1, rarityEntries, selectedRarities)
     AddFilterSection(pageSnipe, "Filter Snipe Zone", 2, zoneEntries, selectedAreas)
 
     snipeToggle = AddToggle(pageSnipe, "Auto Snipe", 3, function(state)
         if state then
             if trainToggle and trainToggle.Get() then trainToggle.Set(false) end
+            if bountyToggle and bountyToggle.Get() then bountyToggle.Set(false) end
             startSnipe(function() snipeToggle.Set(false, true) end)
             notify("Auto Snipe: ON")
         else
@@ -1080,11 +1417,12 @@ do
     end)
 end
 
--- ---- TAB: AUTO TRAINER ----
+-- TRAIN TAB
 do
     trainToggle = AddToggle(pageTrain, "Auto Trainer", 1, function(state)
         if state then
             if snipeToggle and snipeToggle.Get() then snipeToggle.Set(false) end
+            if bountyToggle and bountyToggle.Get() then bountyToggle.Set(false) end
             startTrain(function() trainToggle.Set(false, true) end)
         else
             stopTrain()
@@ -1093,27 +1431,233 @@ do
     end)
 end
 
+-- EVENTS TAB
+do
+    local statusFrame = Instance.new("Frame")
+    statusFrame.Size = UDim2.new(1, 0, 0, 175)
+    statusFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    statusFrame.BackgroundTransparency = 0.3
+    statusFrame.BorderSizePixel = 0
+    statusFrame.LayoutOrder = 1
+    statusFrame.ZIndex = 5
+    statusFrame.Parent = pageEvents
+    corner(statusFrame, 8)
+    stroke(statusFrame, Color3.new(1, 1, 1), 0.88)
+    padding(statusFrame, 10, 8, 10, 8)
+
+    local statusLabel = Instance.new("TextLabel")
+    statusLabel.Size = UDim2.new(1, 0, 1, 0)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Text = "Memuat status misi..."
+    statusLabel.TextColor3 = Color3.new(1, 1, 1)
+    statusLabel.Font = Enum.Font.Gotham
+    statusLabel.TextSize = 12
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    statusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    statusLabel.TextWrapped = true
+    statusLabel.ZIndex = 6
+    statusLabel.Parent = statusFrame
+
+    local function updateStatus()
+        local dq = parseDailyQuests()
+        if not dq then
+            statusLabel.Text = "DailyQuests tidak tersedia"
+            return
+        end
+        local l = {}
+        table.insert(l, "Hari: " .. tostring(dq.Day) .. "  |  Claimed: " .. tostring(getClaimedCount(dq)) .. "/3")
+        table.insert(l, "")
+        for i, slot in ipairs(dq.Slots or {}) do
+            local got = slot.Got or 0
+            local goal = slot.Goal or 1
+            local st = (got >= goal) and "OK" or ".."
+            local cl = (bountyState.trackedClaimed[i] or slot.Claimed == true) and " [claimed]" or ""
+            table.insert(l, string.format("%d. [%s] %s%s", i, st, slotProgressText(slot), cl))
+        end
+        if bountyState.running and bountyState.status ~= "" then
+            table.insert(l, "")
+            table.insert(l, ">> " .. bountyState.status)
+        end
+        statusLabel.Text = table.concat(l, "\n")
+    end
+
+    -- FIX: loop berhenti kalau GUI sudah ditutup
+    task.spawn(function()
+        while not destroyed and screenGui.Parent do
+            pcall(updateStatus)
+            task.wait(2)
+        end
+    end)
+
+    bountyToggle = AddToggle(pageEvents, "Auto Bounty Hunter & Claim Reward", 2, function(state)
+        if state then
+            if snipeToggle and snipeToggle.Get() then snipeToggle.Set(false) end
+            if trainToggle and trainToggle.Get() then trainToggle.Set(false) end
+            startBounty(function() bountyToggle.Set(false, true) end)
+        else
+            stopBounty()
+            notify("Auto Bounty: OFF")
+        end
+    end)
+    _G.__whanz_bountyToggle = bountyToggle -- opsional, kompatibilitas
+
+end
+
 selectTab(tabs[1])
 
 -- ==========================================
--- MINIMIZE & CLOSE
+-- FPS & PING WIDGET (tengah atas layar, tidak bisa di-drag)
 -- ==========================================
-local logoMin = Instance.new("ImageButton")
-logoMin.Name = "LogoMinimize"
+local StatsService = game:GetService("Stats")
+local statsConn = nil
+
+local statsFrame = Instance.new("Frame")
+statsFrame.Name = "StatsWidget"
+statsFrame.AnchorPoint = Vector2.new(0.5, 0)
+statsFrame.Position = UDim2.new(0.5, 0, 0, 12)
+statsFrame.Size = UDim2.new(0, 205, 0, 50)
+statsFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+statsFrame.BackgroundTransparency = 0.08
+statsFrame.BorderSizePixel = 0
+statsFrame.Active = false -- tidak ada drag
+statsFrame.ZIndex = 50
+statsFrame.Parent = screenGui
+corner(statsFrame, 16)
+stroke(statsFrame, Color3.new(1, 1, 1), 0.9, 1)
+
+local statsIcon = Instance.new("Frame")
+statsIcon.Size = UDim2.new(0, 36, 0, 36)
+statsIcon.Position = UDim2.new(0, 8, 0.5, -18)
+statsIcon.BackgroundColor3 = Color3.fromRGB(34, 34, 44)
+statsIcon.BorderSizePixel = 0
+statsIcon.ZIndex = 51
+statsIcon.Parent = statsFrame
+corner(statsIcon, 18)
+
+-- Logo W (pengganti ikon detak jantung)
+if logoAsset then
+    local w = Instance.new("ImageLabel")
+    w.Size = UDim2.new(0.74, 0, 0.74, 0)
+    w.Position = UDim2.new(0.13, 0, 0.13, 0)
+    w.BackgroundTransparency = 1
+    w.Image = logoAsset
+    w.ScaleType = Enum.ScaleType.Fit
+    w.ZIndex = 52
+    w.Parent = statsIcon
+else
+    local w = Instance.new("TextLabel")
+    w.Size = UDim2.new(1, 0, 1, 0)
+    w.BackgroundTransparency = 1
+    w.Text = "W"
+    w.TextColor3 = Color3.new(1, 1, 1)
+    w.Font = Enum.Font.GothamBlack
+    w.TextSize = 20
+    w.ZIndex = 52
+    w.Parent = statsIcon
+end
+
+local statsLine = Instance.new("TextLabel")
+statsLine.Size = UDim2.new(1, -60, 0, 20)
+statsLine.Position = UDim2.new(0, 54, 0, 8)
+statsLine.BackgroundTransparency = 1
+statsLine.RichText = true
+statsLine.Text = "-- FPS  <font color=\"#8c8c9b\">.</font>  -- ms"
+statsLine.TextColor3 = Color3.new(1, 1, 1)
+statsLine.Font = Enum.Font.GothamBold
+statsLine.TextSize = 14
+statsLine.TextXAlignment = Enum.TextXAlignment.Left
+statsLine.ZIndex = 51
+statsLine.Parent = statsFrame
+
+local statsSub = Instance.new("TextLabel")
+statsSub.Size = UDim2.new(1, -60, 0, 14)
+statsSub.Position = UDim2.new(0, 54, 0, 28)
+statsSub.BackgroundTransparency = 1
+statsSub.Text = "Whanz Community"
+statsSub.TextColor3 = Color3.fromRGB(170, 170, 185)
+statsSub.Font = Enum.Font.Gotham
+statsSub.TextSize = 11
+statsSub.TextXAlignment = Enum.TextXAlignment.Left
+statsSub.ZIndex = 51
+statsSub.Parent = statsFrame
+
+local function statColor(value, good, warn, higherIsBetter)
+    local ok, mid
+    if higherIsBetter then
+        ok, mid = value >= good, value >= warn
+    else
+        ok, mid = value <= good, value <= warn
+    end
+    if ok then return "#" .. Color3.fromRGB(80, 220, 110):ToHex() end
+    if mid then return "#" .. Color3.fromRGB(255, 200, 60):ToHex() end
+    return "#" .. Color3.fromRGB(255, 80, 90):ToHex()
+end
+
+do
+    local frames, lastT = 0, os.clock()
+    statsConn = RunService.RenderStepped:Connect(function()
+        frames = frames + 1
+        local now = os.clock()
+        if now - lastT >= 0.5 then
+            local fps = math.floor(frames / (now - lastT) + 0.5)
+            frames, lastT = 0, now
+            local ping = 0
+            pcall(function()
+                ping = math.floor(StatsService.Network.ServerStatsItem["Data Ping"]:GetValue() + 0.5)
+            end)
+            statsLine.Text = string.format(
+                '<font color="%s">%d FPS</font>  <font color="#8c8c9b">&#183;</font>  <font color="%s">%d ms</font>',
+                statColor(fps, 50, 30, true), fps,
+                statColor(ping, 100, 200, false), ping
+            )
+        end
+    end)
+end
+
+-- ==========================================
+-- MINIMIZE
+-- ==========================================
+local logoMin = Instance.new("TextButton")
 logoMin.Size = UDim2.new(1, 0, 1, 0)
-logoMin.BackgroundTransparency = 1
-logoMin.ScaleType = Enum.ScaleType.Fit
+logoMin.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
+logoMin.BackgroundTransparency = 0
+logoMin.BorderSizePixel = 0
+logoMin.Text = ""
+logoMin.AutoButtonColor = false
 logoMin.ZIndex = 30
 logoMin.Visible = false
 logoMin.Parent = mainFrame
-if logoAsset then
-    logoMin.Image = logoAsset
-else
-    logoMin.Image = ""
-    logoMin.BackgroundTransparency = 0
-    logoMin.BackgroundColor3 = CONFIG.Accent
-    logoMin.AutoButtonColor = false
-    corner(logoMin, 12)
+-- Squircle: sudut membulat besar (~28% sisi) seperti logo S
+do
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0.28, 0)
+    c.Parent = logoMin
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new(Color3.fromRGB(52, 52, 66), Color3.fromRGB(12, 12, 18))
+    g.Rotation = 90
+    g.Parent = logoMin
+    stroke(logoMin, Color3.new(1, 1, 1), 0.8, 1.5)
+
+    if logoAsset then
+        local img = Instance.new("ImageLabel")
+        img.Size = UDim2.new(0.7, 0, 0.7, 0)
+        img.Position = UDim2.new(0.15, 0, 0.15, 0)
+        img.BackgroundTransparency = 1
+        img.Image = logoAsset
+        img.ScaleType = Enum.ScaleType.Fit
+        img.ZIndex = 31
+        img.Parent = logoMin
+    else
+        local t = Instance.new("TextLabel")
+        t.Size = UDim2.new(1, 0, 1, 0)
+        t.BackgroundTransparency = 1
+        t.Text = "W"
+        t.TextColor3 = Color3.new(1, 1, 1)
+        t.Font = Enum.Font.GothamBlack
+        t.TextSize = 32
+        t.ZIndex = 31
+        t.Parent = logoMin
+    end
 end
 
 local logoWasDragged = makeDraggable(logoMin, mainFrame)
@@ -1134,7 +1678,7 @@ local function setMinimized(state)
         mainStroke.Enabled = true
         logoMin.Visible = false
         task.delay(0.12, function()
-            if not isMinimized then
+            if not isMinimized and not destroyed then
                 body.Visible = true
                 toast.Visible = true
             end
@@ -1149,8 +1693,12 @@ logoMin.MouseButton1Click:Connect(function()
 end)
 
 btnClose.MouseButton1Click:Connect(function()
+    destroyed = true
+    if statsConn then statsConn:Disconnect(); statsConn = nil end
     stopSnipe()
     stopTrain()
+    stopBounty()
+    for _, c in ipairs(dragConns) do pcall(function() c:Disconnect() end) end
     screenGui:Destroy()
 end)
 
